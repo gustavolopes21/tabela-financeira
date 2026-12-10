@@ -1,0 +1,126 @@
+
+CREATE OR REPLACE VIEW painel_completo AS
+
+WITH dados AS (
+    SELECT
+        u.id_usuario,
+        u.nome AS usuario,
+        u.saldo_inicial,
+        u.limite_mensal,
+        t.id_transacao,
+        t.descricao,
+        t.valor,
+        t.tipo,
+        t.data_transacao,
+        c.nome AS categoria,
+
+        SUM(
+            CASE
+                WHEN lower(TRIM(BOTH FROM t.tipo)) = 'entrada'
+                    THEN t.valor
+                WHEN lower(TRIM(BOTH FROM t.tipo)) = ANY (
+                    ARRAY['saída', 'saida']
+                )
+                    THEN -t.valor
+                ELSE 0::numeric
+            END
+        ) OVER (
+            PARTITION BY u.id_usuario
+        ) AS movimentacao_total,
+
+        SUM(
+            CASE
+                WHEN lower(TRIM(BOTH FROM t.tipo)) = 'entrada'
+                    THEN t.valor
+                ELSE 0::numeric
+            END
+        ) FILTER (
+            WHERE date_trunc(
+                'month',
+                t.data_transacao::timestamp with time zone
+            ) = date_trunc(
+                'month',
+                CURRENT_DATE::timestamp with time zone
+            )
+        ) OVER (
+            PARTITION BY u.id_usuario
+        ) AS entradas_mes,
+
+        SUM(
+            CASE
+                WHEN lower(TRIM(BOTH FROM t.tipo)) = ANY (
+                    ARRAY['saída', 'saida']
+                )
+                    THEN t.valor
+                ELSE 0::numeric
+            END
+        ) FILTER (
+            WHERE date_trunc(
+                'month',
+                t.data_transacao::timestamp with time zone
+            ) = date_trunc(
+                'month',
+                CURRENT_DATE::timestamp with time zone
+            )
+        ) OVER (
+            PARTITION BY u.id_usuario
+        ) AS gastos_mes
+
+    FROM usuarios u
+
+    LEFT JOIN transacoes t
+        ON u.id_usuario = t.id_usuario
+
+    LEFT JOIN categorias c
+        ON t.id_categoria = c.id_categoria
+)
+
+SELECT
+    id_usuario,
+    usuario,
+    id_transacao,
+    descricao,
+    categoria,
+    valor,
+    tipo,
+    data_transacao,
+
+    COALESCE(entradas_mes, 0::numeric)
+        AS total_entradas,
+
+    COALESCE(gastos_mes, 0::numeric)
+        AS total_gastos,
+
+    COALESCE(entradas_mes, 0::numeric)
+        - COALESCE(gastos_mes, 0::numeric)
+        AS resultado_mensal,
+
+    saldo_inicial
+        + COALESCE(movimentacao_total, 0::numeric)
+        AS saldo_atual,
+
+    limite_mensal,
+
+    limite_mensal
+        - COALESCE(gastos_mes, 0::numeric)
+        AS limite_restante,
+
+    CASE
+        WHEN limite_mensal = 0::numeric
+            THEN 'Defina um limite'
+
+        WHEN COALESCE(gastos_mes, 0::numeric) > limite_mensal
+            THEN 'Limite ultrapassado'
+
+        WHEN COALESCE(gastos_mes, 0::numeric)
+             >= (limite_mensal * 0.8)
+            THEN 'Em risco'
+
+        WHEN COALESCE(gastos_mes, 0::numeric)
+             >= (limite_mensal * 0.6)
+            THEN 'Atenção'
+
+        ELSE 'Normal'
+    END AS situacao
+
+FROM dados;
